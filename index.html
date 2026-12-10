@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shade Tracker – 3D sun &amp; shadow map</title>
+<meta name="description" content="Where is the shade right now? 3D buildings, sun position and computed shadows for any date and time. Demo by Anis Harmel.">
+<style>
+  :root {
+    --ink: #17212b; --muted: #5b6875; --line: #dfe3e8; --bg: #ffffff;
+    --shade: #1d4ed8; --sun: #f59e0b; --accent: #0f766e;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Arabic", Tahoma, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: var(--font); color: var(--ink); }
+  #map { position: fixed; inset: 0; }
+  .bar {
+    position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 10px; right: 10px;
+    display: flex; gap: 8px; align-items: center; z-index: 3; pointer-events: none;
+  }
+  .bar > * { pointer-events: auto; }
+  .brand {
+    background: var(--bg); border-radius: 12px; padding: 8px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.12);
+    display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto;
+  }
+  #site { max-width: 62vw; flex: 0 1 auto; min-width: 0; }
+  @media (max-width: 600px) { .brand span { display: none; } .brand { flex: 0 1 auto; } #site { flex: 1 1 auto; max-width: none; } }
+  .brand b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand span { font-size: 12px; color: var(--muted); }
+  select, .chip {
+    font: inherit; font-size: 14px; border: 0; background: var(--bg); border-radius: 12px;
+    padding: 10px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.12); color: var(--ink); min-height: 44px;
+  }
+  .chip { cursor: pointer; font-weight: 600; }
+  .compass {
+    position: fixed; top: calc(76px + env(safe-area-inset-top)); inset-inline-end: 10px; z-index: 2;
+    width: 76px; height: 76px; background: var(--bg); border-radius: 50%; box-shadow: 0 2px 10px rgba(0,0,0,.12);
+  }
+  .compass svg { width: 100%; height: 100%; }
+  .panel {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; background: var(--bg);
+    border-radius: 18px 18px 0 0; box-shadow: 0 -4px 18px rgba(0,0,0,.14);
+    padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
+    max-width: 640px; margin: 0 auto;
+  }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .time { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; direction: ltr; }
+  .sunInfo { font-size: 13px; color: var(--muted); line-height: 1.35; }
+  .grow { flex: 1; }
+  input[type=range] { width: 100%; height: 36px; accent-color: var(--sun); direction: ltr; }
+  input[type=date] {
+    font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; min-height: 44px;
+  }
+  .btn {
+    font: inherit; font-size: 15px; font-weight: 600; border: 1px solid var(--line); background: #f7f8fa;
+    border-radius: 10px; padding: 10px 12px; min-height: 44px; cursor: pointer; color: var(--ink);
+  }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); direction: ltr; margin-top: -4px; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-inline-end: 5px; }
+  .msg {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(265px + env(safe-area-inset-bottom));
+    background: rgba(23,33,43,.92); color: #fff; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+    z-index: 4; max-width: 90vw; display: none; text-align: center;
+  }
+  .night #map::after { content: ""; position: absolute; inset: 0; background: rgba(10,20,45,.45); pointer-events: none; }
+  .credit { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .credit a { color: var(--muted); }
+  @media (min-width: 900px) {
+    .panel { left: 16px; right: auto; bottom: 16px; width: 420px; border-radius: 16px; margin: 0; }
+    .msg { bottom: auto; top: 84px; }
+  }
+</style>
+</head>
+<body>
+<div id="map" aria-label="3D shade map"></div>
+
+<div class="bar">
+  <div class="brand"><b data-i18n="title">Shade Tracker</b><span data-i18n="subtitle">Where is the shade right now?</span></div>
+  <select id="site" aria-label="Site"></select>
+  <button class="chip" id="lang" aria-label="Language">ع</button>
+</div>
+
+<div class="compass" title="Sun direction"><svg viewBox="0 0 100 100" aria-hidden="true">
+  <circle cx="50" cy="50" r="44" fill="none" stroke="#dfe3e8" stroke-width="2"/>
+  <text x="50" y="16" text-anchor="middle" font-size="11" fill="#5b6875" font-weight="700">N</text>
+  <g id="sunArrow"><line x1="50" y1="50" x2="50" y2="14" stroke="#f59e0b" stroke-width="3"/>
+    <circle cx="50" cy="16" r="7" fill="#f59e0b"/></g>
+  <g id="shadowArrow"><line x1="50" y1="50" x2="50" y2="78" stroke="#1d4ed8" stroke-width="3" stroke-dasharray="4 3"/></g>
+  <circle cx="50" cy="50" r="3" fill="#17212b"/>
+</svg></div>
+
+<div class="panel">
+  <div class="row">
+    <div class="time" id="timeLabel">10:00</div>
+    <div class="sunInfo grow" id="sunInfo"></div>
+    <button class="btn" id="play" aria-label="Play">▶</button>
+  </div>
+  <input type="range" id="slider" min="300" max="1200" step="5" value="600" aria-label="Time of day">
+  <div class="ticks"><span id="tSunrise">sunrise</span><span id="tNoon"></span><span id="tSunset">sunset</span></div>
+  <div class="row" style="margin-top:8px">
+    <input type="date" id="date" aria-label="Date">
+    <button class="btn" id="now" data-i18n="now">Now</button>
+    <button class="btn primary grow" id="near" data-i18n="near">Shade near me</button>
+  </div>
+  <div class="legend">
+    <span><i class="sw" style="background:rgba(29,78,216,.45)"></i><span data-i18n="lgShade">Shade</span></span>
+    <span><i class="sw" style="background:#e9e4da;border:1px solid #cfc8ba"></i><span data-i18n="lgBld">Buildings (3D)</span></span>
+    <span><i class="sw" style="background:#0f766e"></i><span data-i18n="lgWalk">Walkways</span></span>
+  </div>
+  <div class="credit"><span data-i18n="credit">Demo by</span> <a href="https://anis00.github.io/anis.harmel-projets/" target="_blank" rel="noopener">Anis Harmel</a> · <span id="engine"></span></div>
+</div>
+<div class="msg" id="msg" role="status"></div>
+
+<script src="shade-core.js"></script>
+<script>
+// ---------------------------------------------------------------------------
+// Config. Put a public Mapbox token (pk.*, URL-restricted) here, or pass ?token=pk.xxx
+// Without a token the page falls back to MapLibre GL + OpenFreeMap so it always opens.
+// ---------------------------------------------------------------------------
+var MAPBOX_TOKEN = '';
+var params = new URLSearchParams(location.search);
+var token = params.get('token') || MAPBOX_TOKEN;
+var USE_MAPBOX = /^pk\./.test(token);
+
+var SITES = [
+  { id: 'dubai', en: 'Dubai – Burj Park & Boulevard', ar: 'دبي – حديقة برج خليفة والبوليفارد',
+    center: [55.2738, 25.1958], zoom: 16.2, pitch: 58, bearing: -20, tz: 'Asia/Dubai' },
+  { id: 'nyc', en: 'New York – Times Square', ar: 'نيويورك – تايمز سكوير',
+    center: [-73.9856, 40.7579], zoom: 16.4, pitch: 60, bearing: 29, tz: 'America/New_York' },
+  { id: 'bcn', en: 'Barcelona – Plaça de Catalunya', ar: 'برشلونة – ساحة كتالونيا',
+    center: [2.1700, 41.3871], zoom: 16.3, pitch: 58, bearing: 45, tz: 'Europe/Madrid' }
+];
+
+var I18N = {
+  en: { title: 'Shade Tracker', subtitle: 'Where is the shade right now?', now: 'Now', near: 'Shade near me',
+        lgShade: 'Shade', lgBld: 'Buildings (3D)', lgWalk: 'Walkways', credit: 'Demo by',
+        sunrise: 'Sunrise', sunset: 'Sunset', noon: 'Solar noon', sunAlt: 'Sun height', sunAz: 'from',
+        night: 'The sun is down: everything is in shade.', zoomIn: 'Zoom in to see buildings and shade.',
+        inShade: 'You are already in the shade.', toShade: 'Nearest shade: {d} m to the {dir}.',
+        demoLoc: 'You are far from this site, so the map centre is used as your position.',
+        noGeo: 'Location not available. Using the map centre.', noShade: 'No shade in this area at this time.',
+        dirs: ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'] },
+  ar: { title: 'متتبّع الظل', subtitle: 'أين الظل الآن؟', now: 'الآن', near: 'أقرب ظل إليّ',
+        lgShade: 'الظل', lgBld: 'المباني (ثلاثية الأبعاد)', lgWalk: 'ممرات المشاة', credit: 'نموذج من إعداد',
+        sunrise: 'الشروق', sunset: 'الغروب', noon: 'الزوال', sunAlt: 'ارتفاع الشمس', sunAz: 'من جهة',
+        night: 'الشمس غائبة: كل المكان في الظل.', zoomIn: 'قرّب الخريطة لرؤية المباني والظل.',
+        inShade: 'أنت في الظل الآن.', toShade: 'أقرب ظل: {d} م باتجاه {dir}.',
+        demoLoc: 'أنت بعيد عن هذا الموقع، لذلك نستعمل وسط الخريطة كموقعك.',
+        noGeo: 'تعذّر تحديد الموقع. نستعمل وسط الخريطة.', noShade: 'لا يوجد ظل في هذه المنطقة في هذا الوقت.',
+        dirs: ['الشمال', 'الشمال الشرقي', 'الشرق', 'الجنوب الشرقي', 'الجنوب', 'الجنوب الغربي', 'الغرب', 'الشمال الغربي'] }
+};
+
+var lang = params.get('lang') === 'ar' ? 'ar' : 'en';
+var site = SITES.find(function (s) { return s.id === params.get('site'); }) || SITES[0];
+var map, gl, buildings = [], lastShade = null, playing = null;
+var $ = function (id) { return document.getElementById(id); };
+var t = function (k) { return I18N[lang][k]; };
+
+function loadScript(src) {
+  return new Promise(function (res, rej) {
+    var s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s);
+  });
+}
+function loadCss(href) { var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); }
+
+var ENGINE = USE_MAPBOX ? {
+  name: 'Mapbox GL JS v3',
+  js: 'https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js',
+  css: 'https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css',
+  rtl: 'https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-rtl-text/v0.3.0/mapbox-gl-rtl-text.js',
+  style: 'mapbox://styles/mapbox/light-v11',
+  bSource: 'composite', bLayer: 'building', hProp: 'height', minProp: 'min_height',
+  bFilter: ['==', ['get', 'extrude'], 'true'],
+  roadLayer: 'road', walkFilter: ['match', ['get', 'class'], ['path', 'pedestrian'], true, false],
+  nameAr: 'name_ar', nameEn: 'name_en'
+} : {
+  name: 'MapLibre GL + OpenFreeMap (no Mapbox token set)',
+  js: 'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js',
+  css: 'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css',
+  rtl: 'https://cdn.jsdelivr.net/npm/@mapbox/mapbox-gl-rtl-text@0.3.0/dist/mapbox-gl-rtl-text.js',
+  style: 'https://tiles.openfreemap.org/styles/positron',
+  bSource: 'openmaptiles', bLayer: 'building', hProp: 'render_height', minProp: 'render_min_height',
+  bFilter: null,
+  roadLayer: 'transportation',
+  walkFilter: ['any', ['==', ['get', 'class'], 'path'], ['match', ['get', 'subclass'], ['pedestrian', 'footway'], true, false]],
+  nameAr: 'name:ar', nameEn: 'name:en'
+};
+
+loadCss(ENGINE.css);
+Promise.all([
+  loadScript(ENGINE.js),
+  loadScript('https://cdn.jsdelivr.net/npm/suncalc@1.9.0/suncalc.js'),
+  loadScript('https://cdn.jsdelivr.net/npm/polygon-clipping@0.15.7/dist/polygon-clipping.umd.min.js')
+]).then(init).catch(function (e) { toast('Could not load map libraries.'); console.error(e); });
+
+function init() {
+  gl = USE_MAPBOX ? window.mapboxgl : window.maplibregl;
+  if (USE_MAPBOX) {
+    gl.accessToken = token;
+    try { gl.setRTLTextPlugin(ENGINE.rtl, null, true); } catch (e) {}
+  } else {
+    try { var r = gl.setRTLTextPlugin(ENGINE.rtl, true); if (r && r.catch) r.catch(function () {}); } catch (e) {}
+  }
+  $('engine').textContent = ENGINE.name;
+  map = new gl.Map({
+    container: 'map', style: ENGINE.style, center: site.center, zoom: site.zoom,
+    pitch: site.pitch, bearing: site.bearing, maxPitch: 75, antialias: true, attributionControl: true
+  });
+  map.addControl(new gl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+  map.on('load', onLoad);
+}
+
+function onLoad() {
+  var layers = map.getStyle().layers;
+  var firstSymbol = (layers.find(function (l) { return l.type === 'symbol'; }) || {}).id;
+  // use whatever vector source id the style gives its building layer
+  var styleBld = layers.find(function (l) { return l['source-layer'] === ENGINE.bLayer; });
+  if (styleBld) ENGINE.bSource = styleBld.source;
+  // hide the style's own flat / 3D buildings, we draw ours
+  layers.forEach(function (l) {
+    if (l['source-layer'] === ENGINE.bLayer) map.setLayoutProperty(l.id, 'visibility', 'none');
+  });
+  try { map.addLayer({
+    id: 'walkways', type: 'line', source: ENGINE.bSource, 'source-layer': ENGINE.roadLayer,
+    filter: ENGINE.walkFilter, minzoom: 14,
+    paint: { 'line-color': '#0f766e', 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 1, 18, 4], 'line-opacity': .85 }
+  }, firstSymbol); } catch (e) { console.warn('walkways layer', e); }
+  map.addSource('shade', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'shade-fill', type: 'fill', source: 'shade',
+    paint: { 'fill-color': '#1d4ed8', 'fill-opacity': .38 } }, firstSymbol);
+  map.addLayer({ id: 'shade-line', type: 'line', source: 'shade',
+    paint: { 'line-color': '#1d4ed8', 'line-width': 1, 'line-opacity': .55 } }, firstSymbol);
+  var bLayer = {
+    id: 'bld-3d', type: 'fill-extrusion', source: ENGINE.bSource, 'source-layer': ENGINE.bLayer, minzoom: 14,
+    paint: {
+      'fill-extrusion-color': '#e9e4da',
+      'fill-extrusion-height': ['coalesce', ['get', ENGINE.hProp], 6],
+      'fill-extrusion-base': ['coalesce', ['get', ENGINE.minProp], 0],
+      'fill-extrusion-opacity': .92
+    }
+  };
+  if (ENGINE.bFilter) bLayer.filter = ENGINE.bFilter;
+  map.addLayer(bLayer, firstSymbol);
+  map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'route-line', type: 'line', source: 'route', filter: ['==', ['geometry-type'], 'LineString'],
+    paint: { 'line-color': '#f59e0b', 'line-width': 4, 'line-dasharray': [1, 1.2] } });
+  map.addLayer({ id: 'route-pts', type: 'circle', source: 'route', filter: ['==', ['geometry-type'], 'Point'],
+    paint: { 'circle-radius': 8, 'circle-color': ['match', ['get', 'k'], 'me', '#0f766e', '#1d4ed8'],
+             'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+
+  applyLanguage();
+  map.on('moveend', refreshBuildings);
+  map.on('sourcedata', function (e) {
+    if (e.sourceId === ENGINE.bSource && e.isSourceLoaded) refreshBuildings();
+  });
+  map.on('rotate', function () { renderSunUi(currentSun()); });
+  update();
+}
+
+// --------------------------- buildings & shade -----------------------------
+var refreshTimer = null;
+function refreshBuildings() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(function () {
+    if (map.getZoom() < 14.5) { buildings = []; setShade([]); toast(t('zoomIn'), 2500); return; }
+    var opts = { sourceLayer: ENGINE.bLayer };
+    if (ENGINE.bFilter) opts.filter = ENGINE.bFilter;
+    var feats = map.querySourceFeatures(ENGINE.bSource, opts);
+    var c = map.getCenter(), seen = {};
+    var maxD = 2200; // metres around the view centre
+    var proj = ShadeCore.makeProjector(c.lat, c.lng);
+    buildings = [];
+    feats.forEach(function (f) {
+      var h = +f.properties[ENGINE.hProp] || 0;
+      if (h < 2) return;
+      var g = f.geometry, polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+      polys.forEach(function (p) {
+        var ring = p[0];
+        if (!ring || ring.length < 4) return;
+        var key = ring[0][0].toFixed(6) + ',' + ring[0][1].toFixed(6) + ',' + ring.length + ',' + h;
+        if (seen[key]) return; seen[key] = 1;
+        var m = proj.fwd(ring[0]);
+        if (Math.hypot(m[0], m[1]) > maxD) return;
+        buildings.push({ rings: [ring], height: h, minHeight: +f.properties[ENGINE.minProp] || 0 });
+      });
+    });
+    update();
+  }, 120);
+}
+
+var busy = false, pending = false;
+function update() {
+  var info = currentSun();
+  renderSunUi(info);
+  if (!map || !map.getSource('shade')) return;
+  if (busy) { pending = true; return; }
+  busy = true;
+  requestAnimationFrame(function () {
+    var c = map.getCenter();
+    var res = ShadeCore.computeShade(buildings, info.sun, [c.lng, c.lat], window.polygonClipping);
+    document.body.classList.toggle('night', !!res.night);
+    lastShade = res;
+    setShade(res.features || []);
+    busy = false;
+    if (pending) { pending = false; update(); }
+  });
+}
+function setShade(features) {
+  var s = map && map.getSource('shade');
+  if (s) s.setData({ type: 'FeatureCollection', features: features });
+}
+
+// ------------------------------- time & sun --------------------------------
+function siteToday() {
+  var p = new Intl.DateTimeFormat('en-CA', { timeZone: site.tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+  var o = {}; p.forEach(function (x) { o[x.type] = x.value; });
+  return { date: o.year + '-' + o.month + '-' + o.day, minutes: +o.hour * 60 + +o.minute };
+}
+function minutesInSite(d) {
+  var p = new Intl.DateTimeFormat('en-US', { timeZone: site.tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(d);
+  var o = {}; p.forEach(function (x) { o[x.type] = +x.value; });
+  return (o.hour % 24) * 60 + o.minute;
+}
+function fmt(min) { min = Math.round(min); return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0'); }
+
+function currentSun() {
+  var parts = $('date').value.split('-').map(Number);
+  var min = +$('slider').value;
+  var when = ShadeCore.zonedDate(parts[0], parts[1], parts[2], Math.floor(min / 60), min % 60, site.tz);
+  var c = map ? map.getCenter() : { lat: site.center[1], lng: site.center[0] };
+  return { when: when, min: min, sun: ShadeCore.sunPosition(SunCalc, when, c.lat, c.lng) };
+}
+
+function setDayRange() {
+  var parts = $('date').value.split('-').map(Number);
+  var noonUtc = ShadeCore.zonedDate(parts[0], parts[1], parts[2], 12, 0, site.tz);
+  var times = SunCalc.getTimes(noonUtc, site.center[1], site.center[0]);
+  var rise = minutesInSite(times.sunrise), set = minutesInSite(times.sunset), noon = minutesInSite(times.solarNoon);
+  var s = $('slider');
+  s.min = Math.floor((rise - 20) / 5) * 5; s.max = Math.ceil((set + 20) / 5) * 5;
+  if (+s.value < +s.min || +s.value > +s.max) s.value = Math.round(noon / 5) * 5 - 120;
+  $('tSunrise').textContent = '☀ ' + fmt(rise);
+  $('tNoon').textContent = t('noon') + ' ' + fmt(noon);
+  $('tSunset').textContent = fmt(set) + ' ☾';
+}
+
+function renderSunUi(info) {
+  $('timeLabel').textContent = fmt(info.min);
+  var dirIdx = Math.round(info.sun.azimuth / 45) % 8;
+  $('sunInfo').innerHTML = info.sun.altitude > 0
+    ? t('sunAlt') + ': <b>' + info.sun.altitude.toFixed(0) + '°</b><br>' + t('sunAz') + ' ' + t('dirs')[dirIdx] + ' (' + info.sun.azimuth.toFixed(0) + '°)'
+    : t('night');
+  // compass is screen-relative: rotate by map bearing
+  var b = map ? map.getBearing() : 0;
+  $('sunArrow').setAttribute('transform', 'rotate(' + (info.sun.azimuth - b) + ' 50 50)');
+  $('shadowArrow').setAttribute('transform', 'rotate(' + (info.sun.azimuth - b) + ' 50 50)');
+  $('sunArrow').style.opacity = info.sun.altitude > 0 ? 1 : .25;
+}
+
+// ------------------------------ shade near me ------------------------------
+function shadeNearMe() {
+  if (!lastShade || lastShade.night) { toast(t('night')); return; }
+  var go = function (lngLat, note) {
+    if (!lastShade.polysM || !lastShade.polysM.length) { toast(t('noShade')); return; }
+    var p = lastShade.projector.fwd(lngLat);
+    var n = ShadeCore.nearestShade(lastShade.polysM, p);
+    if (!n) { toast(t('noShade')); return; }
+    var me = { type: 'Feature', properties: { k: 'me' }, geometry: { type: 'Point', coordinates: lngLat } };
+    if (n.inside) {
+      map.getSource('route').setData({ type: 'FeatureCollection', features: [me] });
+      map.easeTo({ center: lngLat, zoom: Math.max(map.getZoom(), 17) });
+      toast((note ? note + ' ' : '') + t('inShade'), 5000); return;
+    }
+    // step 1 m into the shade so the target is clearly inside
+    var dx = n.point[0] - p[0], dy = n.point[1] - p[1], L = Math.hypot(dx, dy) || 1;
+    var target = lastShade.projector.inv([n.point[0] + dx / L, n.point[1] + dy / L]);
+    var bearing = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+    map.getSource('route').setData({ type: 'FeatureCollection', features: [
+      { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [lngLat, target] } }, me,
+      { type: 'Feature', properties: { k: 'shade' }, geometry: { type: 'Point', coordinates: target } }
+    ] });
+    var b = new gl.LngLatBounds(lngLat, lngLat); b.extend(target);
+    map.fitBounds(b, { padding: { top: 120, bottom: 260, left: 60, right: 60 }, maxZoom: 18, pitch: map.getPitch(), bearing: map.getBearing() });
+    var msg = t('toShade').replace('{d}', Math.max(1, Math.round(n.dist))).replace('{dir}', t('dirs')[Math.round(bearing / 45) % 8]);
+    toast((note ? note + ' ' : '') + msg, 6000);
+  };
+  var fallback = function (note) { var c = map.getCenter(); go([c.lng, c.lat], note); };
+  if (!navigator.geolocation) return fallback(t('noGeo'));
+  navigator.geolocation.getCurrentPosition(function (pos) {
+    var ll = [pos.coords.longitude, pos.coords.latitude];
+    var c = map.getCenter(), pr = ShadeCore.makeProjector(c.lat, c.lng).fwd(ll);
+    if (Math.hypot(pr[0], pr[1]) > 1500) fallback(t('demoLoc')); else go(ll);
+  }, function () { fallback(t('noGeo')); }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+}
+
+// --------------------------------- i18n -----------------------------------
+function applyLanguage() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.querySelectorAll('[data-i18n]').forEach(function (el) { el.textContent = t(el.getAttribute('data-i18n')); });
+  $('lang').textContent = lang === 'ar' ? 'EN' : 'ع';
+  var sel = $('site'); sel.innerHTML = '';
+  SITES.forEach(function (s) {
+    var o = document.createElement('option'); o.value = s.id; o.textContent = s[lang]; o.selected = s === site; sel.appendChild(o);
+  });
+  if (map && map.isStyleLoaded()) {
+    var field = ['coalesce', ['get', lang === 'ar' ? ENGINE.nameAr : ENGINE.nameEn], ['get', 'name']];
+    map.getStyle().layers.forEach(function (l) {
+      if (l.type === 'symbol' && l.layout && l.layout['text-field']) {
+        try { map.setLayoutProperty(l.id, 'text-field', field); } catch (e) {}
+      }
+    });
+  }
+  if ($('date').value) { setDayRange(); renderSunUi(currentSun()); }
+}
+
+var msgTimer;
+function toast(text, ms) {
+  var m = $('msg'); m.textContent = text; m.style.display = 'block';
+  clearTimeout(msgTimer); msgTimer = setTimeout(function () { m.style.display = 'none'; }, ms || 3500);
+}
+
+// -------------------------------- controls --------------------------------
+function setNow() {
+  var n = siteToday();
+  $('date').value = n.date;
+  setDayRange();
+  var s = $('slider');
+  s.value = Math.min(+s.max, Math.max(+s.min, Math.round(n.minutes / 5) * 5));
+  update();
+}
+$('slider').addEventListener('input', update);
+$('date').addEventListener('change', function () { setDayRange(); update(); });
+$('now').addEventListener('click', setNow);
+$('near').addEventListener('click', shadeNearMe);
+$('lang').addEventListener('click', function () { lang = lang === 'ar' ? 'en' : 'ar'; applyLanguage(); });
+$('site').addEventListener('change', function (e) {
+  site = SITES.find(function (s) { return s.id === e.target.value; });
+  map.getSource('route').setData({ type: 'FeatureCollection', features: [] });
+  map.jumpTo({ center: site.center, zoom: site.zoom, pitch: site.pitch, bearing: site.bearing });
+  setNow();
+});
+$('play').addEventListener('click', function () {
+  if (playing) { clearInterval(playing); playing = null; $('play').textContent = '▶'; return; }
+  $('play').textContent = '❚❚';
+  playing = setInterval(function () {
+    var s = $('slider'), v = +s.value + 10;
+    s.value = v > +s.max ? s.min : v; update();
+  }, 250);
+});
+var waitSun = setInterval(function () {
+  if (window.SunCalc) { clearInterval(waitSun); applyLanguage(); setNow(); }
+}, 50);
+</script>
+</body>
+</html>
